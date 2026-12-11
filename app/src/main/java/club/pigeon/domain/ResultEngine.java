@@ -1,0 +1,165 @@
+package club.pigeon.domain;
+
+import club.pigeon.domain.Events.Entry;
+import club.pigeon.domain.Events.RaceRegistered;
+import club.pigeon.domain.Events.RingReplaced;
+import club.pigeon.domain.Events.TimerEvent;
+import club.pigeon.domain.Events.TimerEventType;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+
+/**
+ * Pure, deterministic race result calculation from the full set of accepted events.
+ * No I/O; the result depends only on the event set, never on delivery order.
+ */
+public final class ResultEngine {
+
+    private static final BigDecimal NANOS_PER_MINUTE = BigDecimal.valueOf(60_000_000_000L);
+    /** Scale used for ranking. Far beyond any distinguishable difference for nanosecond durations. */
+    private static final int RANKING_SCALE = 30;
+
+    public enum Outcome {
+        /** Has a valid first arrival after release. */
+        ARRIVED,
+        /** No resolved arrival after release is known (yet). Not proof that the bird is lost. */
+        NO_ARRIVAL,
+        /** A resolved arrival exists, but an arrival with an unresolved clock might be earlier. */
+        WITHHELD_UNRESOLVED_CLOCK,
+        /** The entry's loft has no positive distance in distances_m. */
+        NO_DISTANCE,
+        /** Same ring entered twice in the race; only the first entry is scored. */
+        DUPLICATE_ENTRY
+    }
+
+    public record EntryOutcome(String ring, String loftId, String bird, Outcome outcome, Instant arrivalTime,
+                               BigDecimal speedExact, BigDecimal speedRounded, String detail) {
+    }
+
+    public record RaceResult(String ring, BigDecimal speedMPerMin) {
+    }
+
+    public record Computation(String raceId, List<RaceResult> results, List<EntryOutcome> entries,
+                              List<String> anomalies) {
+    }
+
+    public static Computation compute(RaceRegistered race, List<TimerEvent> timerEvents,
+                                      List<RingReplaced> replacements) {
+        RingIdentity identity = new RingIdentity(replacements);
+        List<String> anomalies = new ArrayList<>(identity.anomalies());
+
+        Map<String, List<TimerEvent>> byTimer = timerEvents.stream()
+                .collect(Collectors.groupingBy(TimerEvent::timerId, LinkedHashMap::new, Collectors.toList()));
+        Map<String, ClockModel> clocks = new LinkedHashMap<>();
+        byTimer.forEach((timer, events) -> {
+            ClockModel model = new ClockModel(events);
+            clocks.put(timer, model);
+            anomalies.addAll(model.anomalies());
+        });
+
+        // Distinct entries in registration order; a repeated ring is scored once.
+        Map<String, Entry> entries = new LinkedHashMap<>();
+        List<EntryOutcome> outcomes = new ArrayList<>();
+        for (Entry e : race.entries()) {
+            if (entries.putIfAbsent(e.ring(), e) != null) {
+                outcomes.add(new EntryOutcome(e.ring(), e.loftId(), identity.birdOf(e.ring()),
+                        Outcome.DUPLICATE_ENTRY, null, null, null, "ring already entered in this race"));
+            }
+        }
+        Map<String, List<String>> entriesByBird = new LinkedHashMap<>();
+        entries.keySet().forEach(r -> entriesByBird.computeIfAbsent(identity.birdOf(r), k -> new ArrayList<>()).add(r));
+        entriesByBird.forEach((bird, rings) -> {
+            if (rings.size() > 1) {
+                anomalies.add("entries %s are the same bird by ring replacements; only exact-ring arrivals are used for them"
+                        .formatted(rings));
+            }
+        });
+
+        // Assign every arrival of this race to at most one entry.
+        Map<String, List<ClockModel.Resolved>> arrivalsByEntry = new LinkedHashMap<>();
+        for (TimerEvent e : timerEvents) {
+            if (e.type() != TimerEventType.ARRIVAL || !race.raceId().equals(e.raceId())) {
+                continue;
+            }
+            String entryRing = matchEntry(e.ring(), entries, entriesByBird, identity);
+            if (entryRing != null) {
+                arrivalsByEntry.computeIfAbsent(entryRing, k -> new ArrayList<>())
+                        .add(clocks.get(e.timerId()).get(e.seq()));
+            }
+        }
+
+        Instant release = race.releaseAt();
+        for (Entry entry : entries.values()) {
+            List<ClockModel.Resolved> arrivals = arrivalsByEntry.getOrDefault(entry.ring(), List.of());
+            outcomes.add(scoreEntry(entry, identity.birdOf(entry.ring()), arrivals, release, race.distances()));
+        }
+
+        List<RaceResult> results = outcomes.stream()
+                .filter(o -> o.outcome() == Outcome.ARRIVED)
+                .sorted(Comparator.comparing(EntryOutcome::speedExact).reversed()
+                        .thenComparing(EntryOutcome::ring))
+                .map(o -> new RaceResult(o.ring(), o.speedRounded()))
+                .toList();
+        return new Computation(race.raceId(), results, outcomes, List.copyOf(new TreeSet<>(anomalies)));
+    }
+
+    private static String matchEntry(String ring, Map<String, Entry> entries, Map<String, List<String>> entriesByBird,
+                                     RingIdentity identity) {
+        if (entries.containsKey(ring)) {
+            return ring;
+        }
+        List<String> candidates = entriesByBird.getOrDefault(identity.birdOf(ring), List.of());
+        return candidates.size() == 1 ? candidates.get(0) : null; // 0: unregistered, >1: ambiguous -> ignore
+    }
+
+    private static EntryOutcome scoreEntry(Entry entry, String bird, List<ClockModel.Resolved> arrivals,
+                                           Instant release, Map<String, BigDecimal> distances) {
+        ClockModel.Resolved first = null;
+        for (ClockModel.Resolved a : arrivals) {
+            if (a.isResolved() && a.time().isAfter(release)
+                    && (first == null || a.time().isBefore(first.time()))) {
+                first = a;
+            }
+        }
+        if (first == null) {
+            long unresolved = arrivals.stream().filter(a -> !a.isResolved()).count();
+            return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.NO_ARRIVAL, null, null, null,
+                    unresolved == 0 ? "no arrival after release recorded"
+                            : unresolved + " arrival(s) with unresolved clock (no clock_check in their epoch)");
+        }
+        for (ClockModel.Resolved u : arrivals) {
+            if (u.isResolved()) {
+                continue;
+            }
+            boolean provablyBeforeRelease = u.upperBound() != null && !u.upperBound().isAfter(release);
+            boolean provablyAfterFirst = u.lowerBound() != null && !u.lowerBound().isBefore(first.time());
+            if (!provablyBeforeRelease && !provablyAfterFirst) {
+                return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.WITHHELD_UNRESOLVED_CLOCK,
+                        first.time(), null, null,
+                        "timer %s seq %d has an unresolved clock and may be the first entry after release"
+                                .formatted(u.event().timerId(), u.event().seq()));
+            }
+        }
+        BigDecimal distance = distances.get(entry.loftId());
+        if (distance == null || distance.signum() <= 0) {
+            return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.NO_DISTANCE, first.time(), null, null,
+                    "no positive distance for loft " + entry.loftId());
+        }
+        long nanos = Duration.between(release, first.time()).toNanos(); // > 0: arrival strictly after release
+        BigDecimal numerator = distance.multiply(NANOS_PER_MINUTE);
+        BigDecimal denominator = BigDecimal.valueOf(nanos);
+        BigDecimal exact = numerator.divide(denominator, RANKING_SCALE, RoundingMode.HALF_UP);
+        BigDecimal rounded = numerator.divide(denominator, 2, RoundingMode.HALF_UP);
+        return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.ARRIVED, first.time(), exact, rounded,
+                "first entry after release via timer %s seq %d".formatted(first.event().timerId(), first.event().seq()));
+    }
+}
