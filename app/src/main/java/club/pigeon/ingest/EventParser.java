@@ -28,7 +28,12 @@ public final class EventParser {
 
     /** Decimals are read as BigDecimal so that distances are never rounded through binary doubles. */
     private final ObjectMapper mapper = new ObjectMapper()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+    /** Sanity range for timestamps; keeps date arithmetic far from Instant limits. Reset clocks (e.g. 2000) fit. */
+    private static final Instant MIN_TIME = Instant.parse("1900-01-01T00:00:00Z");
+    private static final Instant MAX_TIME = Instant.parse("2200-01-01T00:00:00Z");
 
     public static final class InvalidEventException extends RuntimeException {
         public InvalidEventException(String message) {
@@ -46,10 +51,14 @@ public final class EventParser {
         if (node == null || !node.isObject()) {
             throw new InvalidEventException("body must be a JSON object");
         }
+        if (json.contains("\\u0000") || json.indexOf('\u0000') >= 0) {
+            throw new InvalidEventException("NUL characters are not allowed"); // PostgreSQL jsonb cannot store them
+        }
         String type = text(node, "type");
         return switch (type) {
             case "race" -> parseRace(node);
-            case "arrival" -> TimerEvent.arrival(text(node, "timer_id"), seq(node), text(node, "race_id"),
+            // race_id null/absent is tolerated (stored, never scored): a timer records entries outside races too
+            case "arrival" -> TimerEvent.arrival(text(node, "timer_id"), seq(node), optionalText(node, "race_id"),
                     text(node, "ring"), instant(node, "clock"));
             case "power_on" -> TimerEvent.powerOn(text(node, "timer_id"), seq(node), instant(node, "clock"));
             case "clock_check" -> TimerEvent.clockCheck(text(node, "timer_id"), seq(node), instant(node, "clock"),
@@ -120,6 +129,11 @@ public final class EventParser {
         return s;
     }
 
+    private static String optionalText(JsonNode node, String field) {
+        JsonNode v = node.get(field);
+        return v == null || v.isNull() ? null : text(node, field);
+    }
+
     private static long seq(JsonNode node) {
         JsonNode v = node.get("seq");
         if (v == null || v.isNull()) {
@@ -127,6 +141,13 @@ public final class EventParser {
         }
         if (v.isIntegralNumber() && v.canConvertToLong()) {
             return v.longValue();
+        }
+        if (v.isNumber()) { // 4.0 or 1e2: accept integral values only
+            try {
+                return v.decimalValue().longValueExact();
+            } catch (ArithmeticException ignored) {
+                // fall through
+            }
         }
         if (v.isTextual()) {
             try {
@@ -140,14 +161,19 @@ public final class EventParser {
 
     static Instant instant(JsonNode node, String field) {
         String s = text(node, field).trim();
+        Instant t;
         try {
-            return Instant.parse(s); // ISO-8601 with Z or offset, any fraction digits
+            t = Instant.parse(s); // ISO-8601 with Z or offset, any fraction digits
         } catch (DateTimeParseException e) {
             try {
-                return LocalDateTime.parse(s).toInstant(ZoneOffset.UTC); // no offset: protocol says UTC
+                t = LocalDateTime.parse(s).toInstant(ZoneOffset.UTC); // no offset: protocol says UTC
             } catch (DateTimeParseException e2) {
                 throw new InvalidEventException(field + " must be an ISO-8601 UTC timestamp");
             }
         }
+        if (t.isBefore(MIN_TIME) || t.isAfter(MAX_TIME)) {
+            throw new InvalidEventException(field + " is outside the supported range 1900..2200");
+        }
+        return t;
     }
 }

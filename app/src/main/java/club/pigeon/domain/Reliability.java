@@ -48,7 +48,7 @@ public final class Reliability {
             BigDecimal speedSum = BigDecimal.ZERO;
             for (EntryOutcome o : outcomes) {
                 switch (o.outcome()) {
-                    case ARRIVED -> {
+                    case ARRIVED, ARRIVED_PROVISIONAL -> {
                         arrived++;
                         speedSum = speedSum.add(o.speedExact());
                     }

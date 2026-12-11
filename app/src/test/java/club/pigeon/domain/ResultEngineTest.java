@@ -307,19 +307,19 @@ class ResultEngineTest {
         }
 
         @Test
-        void unresolvedArrivalThatMayBeFirstWithholdsBird() {
+        void unresolvedArrivalThatMayBeFirstMakesResultProvisional() {
             // T1 (never reset) records A at 06:30. T2 was reset and never calibrated; it also recorded A.
-            // That unresolved arrival could be earlier than 06:30 -> first entry unknown -> withheld.
+            // That unresolved arrival could be earlier -> scored on 06:30 (60000/1800 s = 2000.00), flagged provisional.
             var s = new Scenario().bird("A", "L1", 60000)
                     .arrival("T1", 1, "A", t("06:30:00"))
                     .powerOn("T2", 1, at("2000-01-01T00:00:00Z"))
                     .arrival("T2", 2, "A", at("2000-01-01T00:10:00Z"));
-            assertThat(s.results()).isEmpty();
-            assertThat(s.outcomeOf("A")).isEqualTo(Outcome.WITHHELD_UNRESOLVED_CLOCK);
+            assertThat(s.results()).containsExactly("A=2000.00");
+            assertThat(s.outcomeOf("A")).isEqualTo(Outcome.ARRIVED_PROVISIONAL);
         }
 
         @Test
-        void unresolvedArrivalProvablyAfterFirstDoesNotWithhold() {
+        void unresolvedArrivalProvablyAfterFirstIsNotProvisional() {
             // T2 resolved event at 06:40 (epoch 0) precedes the reset by seq -> its later unresolved arrival is >= 06:40,
             // so it cannot beat A's first entry 06:20 -> 60000/1200 s = 3000.00
             var s = new Scenario().bird("A", "L1", 60000)
@@ -328,10 +328,11 @@ class ResultEngineTest {
                     .powerOn("T2", 2, at("2000-01-01T00:00:00Z"))
                     .arrival("T2", 3, "A", at("2000-01-01T00:10:00Z"));
             assertThat(s.results()).containsExactly("A=3000.00");
+            assertThat(s.outcomeOf("A")).isEqualTo(Outcome.ARRIVED);
         }
 
         @Test
-        void unresolvedArrivalProvablyBeforeReleaseDoesNotWithhold() {
+        void unresolvedArrivalProvablyBeforeReleaseIsNotProvisional() {
             // T1: reset (uncalibrated) arrival of A, then a later epoch calibrated with an event at 05:55 (< release)
             // -> the unresolved arrival happened before 05:55, i.e. before release. A's 06:20 counts.
             var s = new Scenario().bird("A", "L1", 60000)
@@ -341,6 +342,7 @@ class ResultEngineTest {
                     .check("T1", 4, at("2000-01-01T00:00:00Z"), t("05:55:00"))
                     .arrival("T1", 5, "A", at("2000-01-01T00:25:00Z")); // 06:20
             assertThat(s.results()).containsExactly("A=3000.00");
+            assertThat(s.outcomeOf("A")).isEqualTo(Outcome.ARRIVED);
         }
     }
 

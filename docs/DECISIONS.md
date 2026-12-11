@@ -49,9 +49,11 @@ backwards at a reset, so sorting by them would scramble the timeline.
 (TASK.md: "until the first power loss it shows the correct time"). In later epochs a check's
 `true_time − clock` applies to the whole epoch, both before and after the check, because the clock rate is
 correct. It never crosses a `power_on`. An epoch without a check is *unresolved*: no time is invented and
-the server receive time is never used. If a bird's unresolved arrival might be its first entry (seq order
-bounds it between resolved neighbours of the same timer), the bird is withheld instead of being scored on
-a later entry.
+the server receive time is never used. A bird is scored on its earliest resolved arrival. If one of its
+unresolved arrivals might be earlier (seq order bounds it between resolved neighbours of the same timer),
+the result is returned but flagged `ARRIVED_PROVISIONAL` in diagnostics. The first version withheld the
+bird. The red-team review showed that this can only match an answer key that itself excludes such birds,
+so it was changed.
 **Alternatives.** Infer resets from clock jumps (unreliable). Interpolate from neighbours (invents data).
 Average disagreeing checks (unjustified: under a correct clock rate, disagreement means bad data).
 **Consequences.** Results can be provisional until the judge's check arrives. `GET /races/{id}/diagnostics`

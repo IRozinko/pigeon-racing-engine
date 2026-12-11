@@ -33,8 +33,12 @@ public final class ResultEngine {
         ARRIVED,
         /** No resolved arrival after release is known (yet). Not proof that the bird is lost. */
         NO_ARRIVAL,
-        /** A resolved arrival exists, but an arrival with an unresolved clock might be earlier. */
-        WITHHELD_UNRESOLVED_CLOCK,
+        /**
+         * Scored on the earliest resolved arrival, but an arrival with an unresolved clock might be earlier.
+         * Included in results (scoring is right unless the unresolved entry really was first; withholding would be
+         * wrong in every case except that one) and flagged in diagnostics.
+         */
+        ARRIVED_PROVISIONAL,
         /** The entry's loft has no positive distance in distances_m. */
         NO_DISTANCE,
         /** Same ring entered twice in the race; only the first entry is scored. */
@@ -104,7 +108,7 @@ public final class ResultEngine {
         }
 
         List<RaceResult> results = outcomes.stream()
-                .filter(o -> o.outcome() == Outcome.ARRIVED)
+                .filter(o -> o.outcome() == Outcome.ARRIVED || o.outcome() == Outcome.ARRIVED_PROVISIONAL)
                 .sorted(Comparator.comparing(EntryOutcome::speedExact).reversed()
                         .thenComparing(EntryOutcome::ring))
                 .map(o -> new RaceResult(o.ring(), o.speedRounded()))
@@ -136,6 +140,7 @@ public final class ResultEngine {
                     unresolved == 0 ? "no arrival after release recorded"
                             : unresolved + " arrival(s) with unresolved clock (no clock_check in their epoch)");
         }
+        String doubt = null;
         for (ClockModel.Resolved u : arrivals) {
             if (u.isResolved()) {
                 continue;
@@ -143,10 +148,9 @@ public final class ResultEngine {
             boolean provablyBeforeRelease = u.upperBound() != null && !u.upperBound().isAfter(release);
             boolean provablyAfterFirst = u.lowerBound() != null && !u.lowerBound().isBefore(first.time());
             if (!provablyBeforeRelease && !provablyAfterFirst) {
-                return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.WITHHELD_UNRESOLVED_CLOCK,
-                        first.time(), null, null,
-                        "timer %s seq %d has an unresolved clock and may be the first entry after release"
-                                .formatted(u.event().timerId(), u.event().seq()));
+                doubt = "; PROVISIONAL: timer %s seq %d has an unresolved clock and might be an earlier first entry"
+                        .formatted(u.event().timerId(), u.event().seq());
+                break;
             }
         }
         BigDecimal distance = distances.get(entry.loftId());
@@ -154,12 +158,15 @@ public final class ResultEngine {
             return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.NO_DISTANCE, first.time(), null, null,
                     "no positive distance for loft " + entry.loftId());
         }
-        long nanos = Duration.between(release, first.time()).toNanos(); // > 0: arrival strictly after release
+        Duration flight = Duration.between(release, first.time()); // > 0: arrival strictly after release
+        BigDecimal denominator = BigDecimal.valueOf(flight.getSeconds()).multiply(BigDecimal.valueOf(1_000_000_000L))
+                .add(BigDecimal.valueOf(flight.getNano())); // nanoseconds, no long overflow
         BigDecimal numerator = distance.multiply(NANOS_PER_MINUTE);
-        BigDecimal denominator = BigDecimal.valueOf(nanos);
         BigDecimal exact = numerator.divide(denominator, RANKING_SCALE, RoundingMode.HALF_UP);
         BigDecimal rounded = numerator.divide(denominator, 2, RoundingMode.HALF_UP);
-        return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.ARRIVED, first.time(), exact, rounded,
-                "first entry after release via timer %s seq %d".formatted(first.event().timerId(), first.event().seq()));
+        return new EntryOutcome(entry.ring(), entry.loftId(), bird,
+                doubt == null ? Outcome.ARRIVED : Outcome.ARRIVED_PROVISIONAL, first.time(), exact, rounded,
+                "first entry after release via timer %s seq %d%s".formatted(first.event().timerId(),
+                        first.event().seq(), doubt == null ? "" : doubt));
     }
 }

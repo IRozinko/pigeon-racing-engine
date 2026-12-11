@@ -150,7 +150,10 @@ class ApiIntegrationTest {
         for (String bad : List.of("not json", "[]", "{\"type\":\"teleport\"}",
                 "{\"type\":\"arrival\",\"timer_id\":\"T\",\"race_id\":\"R\",\"ring\":\"A\",\"clock\":\"2026-06-01T06:00:00Z\"}",
                 "{\"type\":\"power_on\",\"timer_id\":\"T\",\"seq\":1,\"clock\":\"yesterday\"}",
-                "{\"type\":\"ring_replaced\",\"old_ring\":\"A\",\"new_ring\":\"A\"}")) {
+                "{\"type\":\"ring_replaced\",\"old_ring\":\"A\",\"new_ring\":\"A\"}",
+                "{\"type\":\"ring_replaced\",\"old_ring\":\"A\",\"new_ring\":\"B\"} trailing",
+                "{\"type\":\"ring_replaced\",\"old_ring\":\"A\\u0000\",\"new_ring\":\"B\"}",
+                "{\"type\":\"power_on\",\"timer_id\":\"T\",\"seq\":1,\"clock\":\"+999999-01-01T00:00:00Z\"}")) {
             Resp r = post(bad);
             assertThat(r.status()).as(bad).isEqualTo(400);
             assertThat(r.body()).contains("\"error\"");
