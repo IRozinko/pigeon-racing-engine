@@ -313,7 +313,19 @@ def fmt_results(res) -> str:
 
 # --------------------------------------------------------------------------- HTTP
 
+EXIT_OK = 0                # finished normally (SIM_MAX_RACES reached without mismatch, or disabled)
+EXIT_CRASH = 1             # unexpected crash (uncaught exception); also dry-run consistency problems
+EXIT_MISMATCH = 2          # finite run finished, but the self-check oracle saw at least one MISMATCH
+EXIT_DELIVERY_FAILED = 3   # the app permanently rejected at least one event (4xx)
+
+
+def truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else f"{text[:limit]}...(+{len(text) - limit} chars)"
+
+
 class Client:
+    BACKOFF_BASE = 0.5     # seconds; first retry waits 2 x BACKOFF_BASE, doubling, capped at 30 s
+
     def __init__(self, base: str):
         self.base = base.rstrip("/")
 
@@ -340,10 +352,17 @@ class Client:
             except (OSError, http.client.HTTPException) as e:
                 err = f"{type(e).__name__}: {e}"
             attempt += 1
-            delay = min(30.0, 0.5 * 2 ** min(attempt, 6))
+            delay = min(30.0, self.BACKOFF_BASE * 2 ** min(attempt, 6))
             if attempt >= 3:
                 log(f"retry #{attempt} {method} {path} ({err}); next in {delay:.1f}s")
             time.sleep(delay)
+
+    def send_event(self, ev: dict) -> tuple[bool, int, bytes]:
+        """POST one event. Transient failures (network, timeout, 5xx) are retried by `call`.
+        Returns (accepted, status, body): any 2xx is accepted (TASK.md: "2xx means accepted");
+        anything else that comes back (4xx, e.g. 400 or 409) is a permanent failure, not retried."""
+        status, data = self.call("POST", "/events", ev)
+        return 200 <= status < 300, status, data
 
     def wait_healthy(self) -> None:
         log(f"waiting for {self.base}/health")
@@ -396,20 +415,27 @@ def check(client: Client, race: Race, links, totals: Counter, label: str) -> Non
             f"actual={fmt_results(actual)} [total ok={totals['ok']} mismatch={totals['mismatch']}]")
 
 
-def deliver(client: Client, race: Race, delay: float) -> None:
+def deliver(client: Client, race: Race, delay: float) -> int:
+    """Delivers the whole batch and returns the number of permanent failures (non-2xx after
+    transient retries). Failed events are logged and not retried; the caller stops the run."""
     n = len(race.deliveries)
     log(f"race {race.race_id} start: release {iso(race.release_ms)}, {len(race.entries)} entries, "
         f"{n} deliveries ({race.stats['duplicates']} duplicates) {' '.join(race.notes)}")
     codes: Counter = Counter()
+    failed = 0
     for i, ev in enumerate(race.deliveries, 1):
-        status, data = client.call("POST", "/events", ev)
+        accepted, status, data = client.send_event(ev)
         codes[status] += 1
-        if status not in (200, 201):
-            log(f"race {race.race_id} unexpected HTTP {status} for {json.dumps(ev)}: {data[:200]!r}")
+        if not accepted:
+            failed += 1
+            body = truncate(data.decode("utf-8", "replace"), 300)
+            log(f"DELIVERY FAILED race={race.race_id} status={status} body={body!r} "
+                f"event={truncate(json.dumps(ev), 600)}")
         if i % 50 == 0 and i < n:
             log(f"race {race.race_id} progress {i}/{n}")
         time.sleep(delay)
     log(f"race {race.race_id} delivered {n} events, responses {dict(sorted(codes.items()))}")
+    return failed
 
 
 def run_live(seed: int, url: str, delay: float, pause: float, max_races: int) -> int:
@@ -417,23 +443,34 @@ def run_live(seed: int, url: str, delay: float, pause: float, max_races: int) ->
     client.wait_healthy()
     season = Season(seed)
     resume = find_resume(client, season)
+    totals: Counter = Counter()
+    sent = 0
+
+    def finish(code: int, verb: str = "finished") -> int:
+        log(f"simulator {verb}: races={sent} ok={totals['ok']} mismatch={totals['mismatch']} -> exit {code}")
+        return code
+
     if max_races and resume > max_races:
         log(f"SIM_MAX_RACES={max_races} already delivered; nothing to do")
-        return 0
-    totals: Counter = Counter()
+        return finish(EXIT_OK)
     prev: Race | None = None
     while not max_races or season.k < max_races:
         race = season.next_race()          # races before `resume` are regenerated, not sent
         if race.k >= resume:
-            deliver(client, race, delay)
+            failed = deliver(client, race, delay)
+            sent += 1
+            if failed:
+                # Finish the batch first (so every rejected event is logged), then stop: a 4xx is
+                # deterministic, so carrying on would only pile later races on a broken one.
+                log(f"race {race.race_id} FAILED: {failed} permanent delivery errors")
+                return finish(EXIT_DELIVERY_FAILED, "stopped")
             check(client, race, race.links, totals, "check")
             if race.late_links and prev is not None:  # late ring_replaced may complete the previous race
                 check(client, prev, race.links, totals, "recheck after late ring_replaced")
             if not max_races or race.k < max_races:
                 time.sleep(pause)
         prev = race
-    log(f"finished {max_races} races: ok={totals['ok']} mismatch={totals['mismatch']}")
-    return 0
+    return finish(EXIT_MISMATCH if totals["mismatch"] else EXIT_OK)
 
 
 # --------------------------------------------------------------------------- dry run

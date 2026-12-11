@@ -28,7 +28,7 @@ services:
       DB_USER: pigeons
       DB_PASSWORD: pigeons
     ports:
-      - "127.0.0.1:${APP_PORT:-8080}:8080"
+      - "127.0.0.1:${APP_PORT-8080}:8080"   # APP_PORT= (empty) -> random free host port
     depends_on:
       db:
         condition: service_healthy
@@ -47,12 +47,18 @@ services:
       dockerfile: simulator/Dockerfile
     environment:
       TARGET_URL: http://app:8080
-      SIM_ENABLED: ${SIM_ENABLED:-true}     # SIM_ENABLED=false docker compose up -> no simulated traffic
-      SIM_SEED: ${SIM_SEED:-42}
+      # All simulator settings can be overridden from the shell; defaults = continuous gentle season.
+      SIM_ENABLED: ${SIM_ENABLED:-true}                      # false -> no simulated traffic (exits 0)
+      SIM_SEED: ${SIM_SEED:-42}                              # ids are namespaced SIM-S<seed>-
+      SIM_EVENT_DELAY_SECONDS: ${SIM_EVENT_DELAY_SECONDS:-0.2}
+      SIM_RACE_PAUSE_SECONDS: ${SIM_RACE_PAUSE_SECONDS:-20}
+      SIM_MAX_RACES: ${SIM_MAX_RACES:-0}                     # 0 = infinite; N = stop after race N with exit status
     depends_on:
       app:
         condition: service_healthy
-    restart: on-failure   # exits 0 when disabled or SIM_MAX_RACES is reached; restarts only on crashes
+    # exit 0 = done/disabled (no restart); 2 = oracle mismatch, 3 = permanent 4xx delivery error, 1 = crash.
+    # Bounded restarts: a deterministic failure is retried at most 3 times, never in an endless loop.
+    restart: on-failure:3
 
 volumes:
   pgdata:

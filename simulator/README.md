@@ -92,15 +92,51 @@ event, so if it was already sent, the probe finds that race and resends it.
 
 ## Network behaviour
 
-Connection errors, timeouts and 5xx responses are retried indefinitely with exponential backoff
-(0.5 s doubling, capped at 30 s), as the protocol expects of senders. 4xx responses are not retried;
-they are logged as unexpected. SIGTERM stops the process immediately.
+Connection errors, timeouts and 5xx responses are transient: they are retried indefinitely with
+exponential backoff (first retry after 1 s, doubling, capped at 30 s), as the protocol expects of
+senders. Any 2xx response means the event was accepted (TASK.md: "2xx means accepted"). Any other
+response that comes back, in practice a 4xx such as 400 or 409, is a permanent protocol failure and
+is never retried. SIGTERM stops the process immediately (exit 0).
+
+## Failure behaviour and exit codes
+
+- **Permanent delivery failure (4xx).** Each rejected event is logged as
+  `DELIVERY FAILED race=<id> status=409 body='<response, truncated to 300 chars>' event=<json, truncated to 600 chars>`.
+  The simulator still sends the rest of the current race batch, so one log shows every rejected
+  event. It then logs `race <id> FAILED: <n> permanent delivery errors`, skips the self-check and
+  exits with code 3. It never moves on to the next race. This happens in finite and infinite mode.
+- **Self-check MISMATCH.** The mismatch is logged and counted, and every race line shows the
+  running totals. In infinite mode (`SIM_MAX_RACES=0`) the simulator keeps running. A finite run
+  plays all its races and then exits with code 2.
+- A finite run always ends with a summary line, e.g.
+  `simulator finished: races=5 ok=6 mismatch=0 -> exit 0`. `races` counts the races delivered by
+  this process; after a resume it includes the resent race. `ok` and `mismatch` count checks,
+  rechecks after a late `ring_replaced` included. After a delivery failure the line reads
+  `simulator stopped: ... -> exit 3`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Finished normally: `SIM_MAX_RACES` reached with no mismatch, `SIM_ENABLED=false`, SIGTERM, or a dry run with no consistency problem. |
+| 1 | Unexpected crash (uncaught exception), or a dry run that found generator consistency problems. |
+| 2 | Finite run finished, but the self-check saw at least one MISMATCH. |
+| 3 | Permanent delivery error: the app rejected at least one event with a non-2xx, non-5xx status. |
+
+The Compose service uses the restart policy `on-failure:3`. A deterministic failure (exit 2 or 3,
+which a restart reproduces because the season is regenerated identically) is retried at most three
+times, and then the container stays stopped with its exit code. Exit 0 is not restarted.
+
+Tests for this behaviour use only the standard library and a local HTTP stub:
+`python3 -m unittest discover -s simulator -v` (from the repository root, a few seconds). They are
+not copied into the simulator image.
 
 ## Limitations
 
 - The probe on resume is linear: one GET per existing race.
 - With `SIM_MAX_RACES` set, the process exits when it is done. A Compose restart policy of `always`
-  would then rerun it, which only resends the last race.
+  would then rerun it, which only resends the last race. Under `on-failure:3`, a run that ends with
+  exit 2 is rerun up to three times. Each rerun resends only the last race and checks only it (plus
+  a recheck of the race before it after a late `ring_replaced`), so its exit code reflects only those
+  checks.
 - The oracle reproduces the documented policies only for the situations the simulator creates. Every
   epoch is calibrated, a ring is never ambiguous within a race, and no bird has arrivals under both
   an exact and a linked ring in the same race. It does not exercise unresolved-clock diagnostics.
