@@ -72,7 +72,7 @@ public class ApiController {
                 .orElseGet(() -> notFound(raceId));
     }
 
-    /** Explains every entry's outcome (arrived, not observed, withheld because of an unresolved clock...). */
+    /** Explains every entry's outcome (arrived, provisional, undetermined because of an unresolved clock, ...). */
     @GetMapping("/races/{raceId}/diagnostics")
     public ResponseEntity<?> diagnostics(@PathVariable String raceId) {
         return queries.computeRace(raceId)
@@ -122,8 +122,10 @@ public class ApiController {
         m.put("rings", b.rings());
         m.put("races_entered", b.racesEntered());
         m.put("races_arrived", b.racesArrived());
+        m.put("races_arrived_provisional", b.racesArrivedProvisional());
         m.put("races_no_arrival_observed", b.racesNoArrivalObserved());
         m.put("races_undetermined", b.racesUndetermined());
+        m.put("races_with_linked_duplicate_entries", b.racesWithLinkedDuplicateEntries());
         m.put("arrival_rate", b.arrivalRate());
         m.put("average_speed_m_per_min", b.averageSpeedMPerMin());
         return m;
