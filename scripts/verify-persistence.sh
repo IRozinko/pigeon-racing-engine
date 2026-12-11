@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Proves that data survives an ordinary `docker compose down` + `up`.
-# Uses an ISOLATED compose project (own containers, own volume, port 18080) and removes only that project's
-# volume at the end. Your main `pigeon-racing` project and its data are not touched.
+# Uses an ISOLATED compose project per run (own containers, own volume, random free host port) and removes only
+# that project's resources at the end. Your main `pigeon-racing` project and its data are not touched, and
+# concurrent runs do not interfere (override the project name with PERSIST_PROJECT=...).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export COMPOSE_PROJECT_NAME=pigeon-racing-persistence-check
-export APP_PORT=18080 SIM_ENABLED=false   # own port so it can run next to the main stack
+export COMPOSE_PROJECT_NAME=${PERSIST_PROJECT:-pigeon-racing-persistence-$(date +%s)-$$}
+export APP_PORT= SIM_ENABLED=false   # empty APP_PORT -> random host port; the client talks in-network anyway
+echo "persistence project: $COMPOSE_PROJECT_NAME"
 trap 'docker compose down -v --rmi local --remove-orphans >/dev/null 2>&1 || true' EXIT
 
 client() { docker compose run --rm --no-deps -e TARGET_URL=http://app:8080 simulator python -c "$1"; }
