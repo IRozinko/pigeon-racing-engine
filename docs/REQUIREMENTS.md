@@ -6,28 +6,31 @@ Classification: **E** = explicit in TASK.md, **D** = derived from it, **A** = do
 
 ## 1. Traceability matrix
 
-| # | Requirement | Cls | Implementation | Verification | Status |
+Status: **PASS** = verified by the named evidence on the final correction-pass run (see `docs/AI_WORKLOG.md`),
+**PARTIAL**, **NOT VERIFIED**, **FAIL**, **OPTIONAL / OMITTED**. Code paths are relative to
+`app/src/main/java/club/pigeon/`; tests to `app/src/test/java/club/pigeon/`.
+
+| # | Requirement | Cls | Implementation | Evidence | Status |
 |---|---|---|---|---|---|
-| R1 | `POST /events`, one JSON event per request, 2xx = accepted | E | `api/EventController`, `ingest/EventParser`, `store/EventStore` | `ApiIntegrationTest`, `scripts/verify.sh` | done |
-| R2 | Event types `race`, `arrival`, `power_on`, `clock_check`, `ring_replaced` with exact field names | E | `ingest/EventParser` | `EventParserTest`, `ApiIntegrationTest` | done |
-| R3 | `GET /races/{race_id}/results` → bare array `[{ring, speed_m_per_min}]`, fastest first, ring from `entries`, speed rounded to 2 decimals | E | `api/RaceController`, `domain/ResultEngine` | `ResultEngineTest`, `verify.sh` | done |
-| R4 | Retries: the same event may arrive several times | E | DB primary keys + `ON CONFLICT DO NOTHING` + semantic comparison | `ApiIntegrationTest` (sequential + concurrent duplicates) | done |
-| R5 | Arbitrary delivery order; timers may burst hours later | E | Nothing derived at ingest time; results reconstructed at query time | `PermutationInvarianceTest`, `verify.sh` (shuffled) | done |
-| R6 | `(timer_id, seq)` unique; `seq` grows within a timer | E | PK `(timer_id, seq)`; engine orders by `seq`, never by `clock` | `ClockReconstructionTest` | done |
-| R7 | Clock correct before first power loss; reset → `power_on`; later `clock_check` | E | `domain/ClockModel` (epochs split by `power_on` in `seq` order) | `ClockReconstructionTest` | done |
-| R8 | Flight time = release → **first** entry after release | E | `ResultEngine` (earliest corrected arrival strictly after release) | `ResultEngineTest` | done |
-| R9 | Timer records pre-release, repeated, unregistered entries | E | filtered in `ResultEngine` | `ResultEngineTest` | done |
-| R10 | Ring replacement, possibly late or never sent; not during races | E | `domain/RingIdentity` (union of replacement graph) | `RingIdentityTest`, `ResultEngineTest` | done |
-| R11 | `docker compose up` starts app + PostgreSQL + simulator | E | `compose.yaml` | clean-clone run | see report |
-| R12 | Simulator sends events through the same protocol while app runs | E (P0 per owner) | `simulator/simulator.py` | compose logs, simulator self-check | see report |
-| R13 | Data survives `docker compose down` / `up` | E | named volume `pgdata` | `scripts/verify-persistence.sh` | see report |
-| R14 | amd64 + arm64 | E | multi-arch official images only, no `platform:` pin | manifest inspection (arm64 not executed) | partial |
-| R15 | Local, free images, no keys | E | compose defaults | review | done |
-| R16 | Durable before 2xx | D | insert committed before response | integration test | done |
-| R17 | Results independent of delivery order | D | query-time reconstruction | permutation test | done |
-| R18 | One seasonal dispute closed well | E (choice) | bird reliability `GET /birds/reliability` | `ReliabilityTest` | see report |
-| R19 | Unresolved-clock diagnostics | O | `GET /races/{id}/diagnostics` | integration test | see report |
-| R20 | Weather, auth, UI, multi-tenant | X | — | — | omitted |
+| R1 | `POST /events`, one JSON event per request, 2xx = accepted, any Content-Type | E | `api/ApiController#ingest`, `ingest/EventParser`, `store/EventStore#append` | `ApiIntegrationTest#endToEndExactResponseShape`, `#anyContentTypeIsAccepted`; `scripts/verify_scenario.py` | PASS |
+| R2 | 5 event types with exact field names | E | `ingest/EventParser#parse` | `ApiIntegrationTest#malformedEventsAreRejectedWith400`; `verify_scenario.py` s1–s7 | PASS |
+| R3 | `GET /races/{race_id}/results`: bare array `[{ring, speed_m_per_min}]`, fastest first, `entries` ring, 2 decimals | E | `api/ApiController#results`, `domain/ResultEngine` | `ApiIntegrationTest#endToEndExactResponseShape`; `ResultEngineTest.BasicRace`; `verify_scenario.py` shape checks | PASS |
+| R4 | Retries / duplicates | E | PKs + `ON CONFLICT DO NOTHING` + semantic compare (`store/EventStore`) | `ApiIntegrationTest#retriesAreIdempotentAndConflictsKeepTheFirstEvent`, `#concurrentDuplicateSubmissionsStoreOneEvent` | PASS |
+| R5 | Arbitrary delivery order, late bursts | E | query-time reconstruction (`store/RaceQueryService`) | `ApiIntegrationTest#deliveryOrderDoesNotChangeResults_permutationInvariance` (seed 20261211), `RandomizedOracleTest` (300 scenarios × 3 shuffles), `verify_scenario.py` p1–p3 | PASS |
+| R6 | Chronology by `(timer_id, seq)` | E | PK `(timer_id, seq)`; `domain/ClockModel` sorts by seq | `ResultEngineTest.ClockReconstruction#seqOrderNotClockOrderDefinesEpochs` | PASS |
+| R7 | Clock resets / judge checks | E | `domain/ClockModel` (epochs, nearest check, bounds; linear passes) | `ResultEngineTest.ClockReconstruction` (15 tests incl. `#largeUncalibratedEpochIsReconstructedInOnePass`), `ApiIntegrationTest#lateCalibrationCorrectsProvisionalResult`, `#latePowerOnInvalidatesPreviouslyTrustedTimestamp` | PASS |
+| R8 | Flight = release → first entry after release | E | `domain/ResultEngine#scoreEntry` | `ResultEngineTest.BasicRace#firstEntryStrictlyAfterReleaseCounts` | PASS |
+| R9 | Pre-release, repeated, unregistered entries | E | `domain/ResultEngine` | `ResultEngineTest.BasicRace#unregisteredRingsAndOtherRacesAreIgnored` | PASS |
+| R10 | Ring replacement (late / never) | E | `domain/RingIdentity` | `ResultEngineTest.RingIdentityRules` (5 tests) | PASS |
+| R11 | `docker compose up` starts app + PostgreSQL + simulator | E | `compose.yaml` | clean-clone run (AI_WORKLOG) | PASS |
+| R12 | Simulator sends events via the protocol while the app runs | E (P0 per owner) | `simulator/simulator.py` | finite simulator run with self-check, exit status; `simulator/test_simulator.py` | PASS |
+| R13 | Data survives `docker compose down` / `up` | E | named volume `pgdata` | `scripts/verify-persistence.sh` | PASS |
+| R14 | amd64 + arm64 | E | official multi-arch images only, no platform pin | amd64 executed; arm64 only by image manifests (`docker manifest inspect`), **not executed** | PARTIAL |
+| R15 | Local, free images, no keys | E | `compose.yaml` | review of compose files and privacy scan | PASS |
+| R16 | Durable before 2xx | D | auto-commit insert before response | `ApiIntegrationTest` (rows read back via JDBC) | PASS |
+| R17 | One seasonal dispute: bird reliability | E (choice) | `domain/Reliability`, `GET /birds/reliability` | `ReliabilityTest` (4 tests) | PASS |
+| R18 | Diagnostics for unresolved clocks | O | `GET /races/{id}/diagnostics` | `ApiIntegrationTest#lateCalibrationCorrectsProvisionalResult` | PASS |
+| R19 | Weather, auth, UI, multi-tenancy | X | — | — | OPTIONAL / OMITTED |
 
 ## 2. Ambiguities and the policy chosen
 
@@ -40,7 +43,8 @@ Classification: **E** = explicit in TASK.md, **D** = derived from it, **A** = do
 | Calibration | `clock_check` = (`clock`, `true_time`) | `offset = true_time − clock`, applied to every event of the same timer **and** epoch, before or after the check (clock rate is correct). Never crosses a `power_on`. |
 | Several checks in one epoch disagree | not covered | For each event use the nearest check **preceding** it by `seq` in that epoch, else the nearest following one. No averaging. Disagreement is reported in diagnostics. |
 | Epoch without any check | not covered | Times are **unresolved**; no time is invented; server receive time is never used. |
-| Unresolved arrival vs. "first entry" rule | — | A bird is scored on its earliest **resolved** arrival after release. If an unresolved arrival of that bird cannot be proven (by `seq` bounds between resolved neighbours of the same timer) to be before release or after that arrival, the result is still returned but marked `ARRIVED_PROVISIONAL` in `/diagnostics`. *Changed after red-team review:* the first version withheld such birds. Withholding is wrong whenever the unresolved entry was not first, and scoring is wrong only when it was. |
+| Unresolved arrival vs. "first entry" rule | — | **Deliberate provisional best-available-evidence policy.** A bird is scored on its earliest *resolved* arrival after release. If one of its unresolved arrivals cannot be proven (by `seq` bounds against resolved events of the same timer) to be at/before release or after that arrival, the result is still returned and marked `ARRIVED_PROVISIONAL` in `/diagnostics`; a later `clock_check` can change it. The mandatory result schema has no field for uncertainty, so the flag lives only in diagnostics. No claim is made that this is statistically more likely to be correct than withholding; it is chosen so a result is available and corrects itself when evidence arrives. |
+| Recorded arrivals, none resolved after release | — | If an unresolved arrival may be after release → `UNDETERMINED_UNRESOLVED_CLOCK` (not in results; "undetermined" in reliability). If all recorded entries are resolved or provably at/before release → `NO_ARRIVAL`. |
 | Does a `clock_check` set the clock? | "суддя звіряє годинник" (= compares) | **No.** The check is a comparison; the timer keeps its wrong clock, so the offset also applies to later events of the epoch. If judges did set the clock, post-check events would need offset 0. That reading is rejected because "звіряє" means compare, and the protocol never says that the clock changes. |
 | Arrival ↔ race | `arrival.race_id` | An arrival counts only for the race named in its `race_id`. An arrival with `race_id` null or absent is accepted (2xx) and stored but never scored. |
 | Release boundary | "first entry after release" | Arrival must be strictly after `release_at`; duration ≤ 0 is excluded. No race cutoff (none in protocol). |

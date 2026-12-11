@@ -10,10 +10,10 @@ delivery is what gets evaluated.
 **Alternatives.** Microservices, Kafka or Redis (they add failure modes and need hours of setup, and solve nothing
 at this scale). SQLite (not a separate database service, and TASK.md asks for one). An ORM (it hides the
 SQL that does the idempotency work).
-**Trade-offs.** Spring adds startup time (about 5 s) and an image of about 250 MB. In return the stack is one
-that most reviewers know.
+**Trade-offs.** Spring adds startup time and image size (measured on the development machine: app image
+344 MB, container reported healthy about 6 s after start). In return the stack is one that most reviewers know.
 **Consequences.** All domain logic can be tested without Spring or a database. The 300-scenario randomized
-oracle test runs in milliseconds.
+oracle test ran in 0.25 s (measured, surefire report).
 
 ## ADR-2 Immutable event store with reconstruction at query time
 **Context.** Events arrive in any order, possibly hours late. A late `power_on`, `clock_check` or
@@ -24,7 +24,9 @@ Nothing is derived at ingest time.
 **Alternatives.** Incremental projections updated on ingest. That needs every late event to invalidate and
 recompute earlier conclusions, which is exactly where order-dependent bugs hide.
 **Trade-offs.** Each results query re-reads the full histories of the timers involved in the race. For one club
-(about 10^4 events per season) this takes milliseconds.
+(estimate: about 10^4 events per season) this is expected to be cheap. It is **not benchmarked**; the only evidence
+is a unit test with a 100 000-event epoch that completes inside the normal test run. `ClockModel` is
+O(n log n) per timer (sort plus linear passes).
 **Consequences.** Results depend only on the set of events, not on arrival order (tested by permutation
 tests). A delayed event automatically corrects an earlier provisional result.
 **At larger scale** I would keep the same engine but cache per-race results, keyed by a per-race "event
@@ -49,11 +51,13 @@ backwards at a reset, so sorting by them would scramble the timeline.
 (TASK.md: "until the first power loss it shows the correct time"). In later epochs a check's
 `true_time − clock` applies to the whole epoch, both before and after the check, because the clock rate is
 correct. It never crosses a `power_on`. An epoch without a check is *unresolved*: no time is invented and
-the server receive time is never used. A bird is scored on its earliest resolved arrival. If one of its
-unresolved arrivals might be earlier (seq order bounds it between resolved neighbours of the same timer),
-the result is returned but flagged `ARRIVED_PROVISIONAL` in diagnostics. The first version withheld the
-bird. The red-team review showed that this can only match an answer key that itself excludes such birds,
-so it was changed.
+the server receive time is never used. A bird is scored on its earliest resolved arrival after release. If one
+of its unresolved arrivals might be earlier (seq order bounds it between resolved neighbours of the same timer),
+the result is returned but flagged `ARRIVED_PROVISIONAL` in diagnostics. This is a deliberate provisional,
+best-available-evidence policy, not a claim of higher statistical accuracy: the mandatory schema cannot carry
+uncertainty, and a later `clock_check` corrects the result automatically. A bird with recorded arrivals but
+none resolved after release is `UNDETERMINED_UNRESOLVED_CLOCK` (not in results), which is different from
+`NO_ARRIVAL` (no evidence of an entry after release).
 **Alternatives.** Infer resets from clock jumps (unreliable). Interpolate from neighbours (invents data).
 Average disagreeing checks (unjustified: under a correct clock rate, disagreement means bad data).
 **Consequences.** Results can be provisional until the judge's check arrives. `GET /races/{id}/diagnostics`
@@ -89,8 +93,10 @@ database access with the app.
 
 ## ADR-9 Seasonal dispute: bird reliability
 `GET /birds/reliability` reports, per bird (ring replacements merged): races entered, races with a valid
-arrival, races with no arrival observed, races undetermined (unresolved clock or no distance), arrival rate
-and mean speed. With no race-closing event in the protocol, "no arrival observed" is reported, never
+arrival (of which provisional), races with no arrival observed, races undetermined (unresolved clock, no
+distance, or conflicting linked entries), arrival rate and mean speed. Participation is counted once per
+(race, bird). Two linked entries of one bird in one race count once; if both were scored, the race counts as
+undetermined and no speed is used. Provisional arrivals count as arrivals, and their speeds enter the average. With no race-closing event in the protocol, "no arrival observed" is reported, never
 "lost". Weather is not attempted (no data). Timers are not labelled as cheating because of resets.
 
 ## ADR-10 Deliberately omitted
