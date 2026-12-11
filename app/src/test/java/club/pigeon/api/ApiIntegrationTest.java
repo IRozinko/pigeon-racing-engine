@@ -222,6 +222,55 @@ class ApiIntegrationTest {
         }
     }
 
+    static String oneBirdRace(String p) {
+        return """
+                {"type":"race","race_id":"%sR","release_at":"2026-06-01T06:00:00Z",
+                 "entries":[{"ring":"%sA","loft_id":"L1"}],"distances_m":{"L1":60000}}""".formatted(p, p);
+    }
+
+    @Test
+    void lateCalibrationCorrectsProvisionalResult() throws Exception {
+        String p = p();
+        String results = "/races/" + p + "R/results";
+        String diagnostics = "/races/" + p + "R/diagnostics";
+        post(oneBirdRace(p));
+        // T1 never reset: A at 06:30 -> 60000 m / 1800 s = 2000.00
+        post(arrival(p, "T1", 1, "A", "2026-06-01T06:30:00Z"));
+        // T2 was reset; its arrival of A is unresolved and might be earlier than 06:30
+        post("{\"type\":\"power_on\",\"timer_id\":\"%sT2\",\"seq\":1,\"clock\":\"2000-01-01T00:00:00Z\"}".formatted(p));
+        post(arrival(p, "T2", 2, "A", "2000-01-01T00:20:00Z"));
+
+        assertThat(get(results).body()).as("intermediate, provisional")
+                .isEqualTo("[{\"ring\":\"%sA\",\"speed_m_per_min\":2000.00}]".formatted(p));
+        assertThat(get(diagnostics).body()).contains("\"outcome\":\"ARRIVED_PROVISIONAL\"");
+
+        // Late judge check: raw 00:30 = true 06:30 -> T2's arrival raw 00:20 = 06:20 -> 1200 s -> 3000.00
+        post("{\"type\":\"clock_check\",\"timer_id\":\"%sT2\",\"seq\":3,\"clock\":\"2000-01-01T00:30:00Z\",\"true_time\":\"2026-06-01T06:30:00Z\"}".formatted(p));
+        assertThat(get(results).body()).as("after late calibration")
+                .isEqualTo("[{\"ring\":\"%sA\",\"speed_m_per_min\":3000.00}]".formatted(p));
+        assertThat(get(diagnostics).body()).contains("\"outcome\":\"ARRIVED\"").doesNotContain("PROVISIONAL");
+    }
+
+    @Test
+    void latePowerOnInvalidatesPreviouslyTrustedTimestamp() throws Exception {
+        String p = p();
+        String results = "/races/" + p + "R/results";
+        String diagnostics = "/races/" + p + "R/diagnostics";
+        post(oneBirdRace(p));
+        // seq 5 looks like epoch 0 (trusted): 06:20 -> 3000.00
+        post(arrival(p, "T1", 5, "A", "2026-06-01T06:20:00Z"));
+        assertThat(get(results).body()).isEqualTo("[{\"ring\":\"%sA\",\"speed_m_per_min\":3000.00}]".formatted(p));
+
+        // A power_on with seq 3 arrives late: seq 5 is now in an uncalibrated epoch -> no result, undetermined
+        post("{\"type\":\"power_on\",\"timer_id\":\"%sT1\",\"seq\":3,\"clock\":\"2026-06-01T05:00:00Z\"}".formatted(p));
+        assertThat(get(results).body()).isEqualTo("[]");
+        assertThat(get(diagnostics).body()).contains("\"outcome\":\"UNDETERMINED_UNRESOLVED_CLOCK\"");
+
+        // The judge's check (seq 6): raw 06:40 = true 06:50 (clock 10 min slow) -> seq 5 raw 06:20 = 06:30 -> 2000.00
+        post("{\"type\":\"clock_check\",\"timer_id\":\"%sT1\",\"seq\":6,\"clock\":\"2026-06-01T06:40:00Z\",\"true_time\":\"2026-06-01T06:50:00Z\"}".formatted(p));
+        assertThat(get(results).body()).isEqualTo("[{\"ring\":\"%sA\",\"speed_m_per_min\":2000.00}]".formatted(p));
+    }
+
     @Test
     void diagnosticsAndReliabilityEndpointsRespond() throws Exception {
         String p = p();
