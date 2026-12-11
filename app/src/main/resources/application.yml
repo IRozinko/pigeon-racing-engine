@@ -1,0 +1,17 @@
+server:
+  port: 8080
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/pigeons}
+    username: ${DB_USER:pigeons}
+    password: ${DB_PASSWORD:pigeons}
+  flyway:
+    enabled: true
+  jackson:
+    generator:
+      write-bigdecimal-as-plain: true
+  mvc:
+    log-resolved-exception: false
+logging:
+  level:
+    root: INFO
