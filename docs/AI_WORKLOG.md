@@ -63,6 +63,19 @@ No finding was rejected.
 - The default continuous stack restarted with the new images.
 - Clean-clone results are recorded below.
 
+**Clean clone of committed HEAD `23d69b9` (22:32–22:33).** `git clone` of the local repo, compose
+project `pigeon-clean2`, `APP_PORT=18090`:
+- `up -d --build --wait`: db, app and simulator up, app healthy.
+- `verify.sh`: 49/49.
+- `test.sh`: 47/47.
+- `verify-persistence.sh`: PERSISTENCE OK.
+- Simulator: `SIM-S42-R0001`/`R0002` check OK, 0 mismatch.
+- `down` + `up`: R0001 results byte-identical.
+- Clean-up: that project's containers, volume and images, and the clone directory.
+
+The Docker layer cache on this host was reused, so this was not a cold-cache build. No global prune was done.
+The commit that adds this paragraph changes only this file.
+
 **Known disclosure.** Git commit metadata (author/committer name and e-mail) is public in the GitHub
 history. The owner has not authorised a history rewrite, so it remains.
 
