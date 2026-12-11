@@ -31,12 +31,20 @@ public final class ResultEngine {
     public enum Outcome {
         /** Has a valid first arrival after release. */
         ARRIVED,
-        /** No resolved arrival after release is known (yet). Not proof that the bird is lost. */
+        /**
+         * No arrival evidence after release: nothing recorded for this race, or only entries that are resolved or
+         * provably (by seq bounds) at/before release. Not proof that the bird is lost.
+         */
         NO_ARRIVAL,
         /**
-         * Scored on the earliest resolved arrival, but an arrival with an unresolved clock might be earlier.
-         * Included in results (scoring is right unless the unresolved entry really was first; withholding would be
-         * wrong in every case except that one) and flagged in diagnostics.
+         * Arrivals were recorded, but none has a resolved time after release and at least one has an unresolved
+         * clock that may be after release. Eligibility cannot be established yet; not in results.
+         */
+        UNDETERMINED_UNRESOLVED_CLOCK,
+        /**
+         * Deliberate best-available-evidence policy: scored on the earliest resolved arrival after release although
+         * an arrival with an unresolved clock might be earlier. The mandatory result schema cannot carry uncertainty,
+         * so the flag is visible only in diagnostics. A later clock_check can change the speed.
          */
         ARRIVED_PROVISIONAL,
         /** The entry's loft has no positive distance in distances_m. */
@@ -125,6 +133,11 @@ public final class ResultEngine {
         return candidates.size() == 1 ? candidates.get(0) : null; // 0: unregistered, >1: ambiguous -> ignore
     }
 
+    /** An unresolved event is provably at/before {@code t} if a later-seq resolved event of its timer is. */
+    private static boolean provablyAtOrBefore(ClockModel.Resolved u, Instant t) {
+        return u.upperBound() != null && !u.upperBound().isAfter(t);
+    }
+
     private static EntryOutcome scoreEntry(Entry entry, String bird, List<ClockModel.Resolved> arrivals,
                                            Instant release, Map<String, BigDecimal> distances) {
         ClockModel.Resolved first = null;
@@ -135,17 +148,22 @@ public final class ResultEngine {
             }
         }
         if (first == null) {
-            long unresolved = arrivals.stream().filter(a -> !a.isResolved()).count();
+            long open = arrivals.stream().filter(a -> !a.isResolved() && !provablyAtOrBefore(a, release)).count();
+            if (open > 0) {
+                return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.UNDETERMINED_UNRESOLVED_CLOCK,
+                        null, null, null, open + " arrival(s) with unresolved clock (no clock_check in their epoch)"
+                        + " that may be after release");
+            }
             return new EntryOutcome(entry.ring(), entry.loftId(), bird, Outcome.NO_ARRIVAL, null, null, null,
-                    unresolved == 0 ? "no arrival after release recorded"
-                            : unresolved + " arrival(s) with unresolved clock (no clock_check in their epoch)");
+                    arrivals.isEmpty() ? "no arrival recorded for this race"
+                            : "no arrival after release (recorded entries are at/before release)");
         }
         String doubt = null;
         for (ClockModel.Resolved u : arrivals) {
             if (u.isResolved()) {
                 continue;
             }
-            boolean provablyBeforeRelease = u.upperBound() != null && !u.upperBound().isAfter(release);
+            boolean provablyBeforeRelease = provablyAtOrBefore(u, release);
             boolean provablyAfterFirst = u.lowerBound() != null && !u.lowerBound().isBefore(first.time());
             if (!provablyBeforeRelease && !provablyAfterFirst) {
                 doubt = "; PROVISIONAL: timer %s seq %d has an unresolved clock and might be an earlier first entry"

@@ -143,16 +143,18 @@ class ResultEngineTest {
         }
 
         @Test
-        void exactTieOrderedByRingAndRankingUsesUnroundedSpeed() {
-            // B, C: 30000 m / 600 s = 3000 exactly -> ring ascending (B before C)
-            // A: 60000 m / 1199.999 s = 3000.0025.. -> rounds to 3000.00 but ranks first
-            // D: 60000 m / 1200.001 s = 2999.9975.. -> rounds to 3000.00 but ranks last
+        void rankingUsesUnroundedSpeedNotRingOrder_exactTieByRing() {
+            // All four serialize as 3000.00, but the correct order is NOT alphabetical:
+            // Z: 60000 m / 1199.999 s = 3000.0025.. -> first
+            // B, C: 30000 m / 600 s = 3000 exactly -> exact tie, ring ascending
+            // A: 60000 m / 1200.001 s = 2999.9975.. -> last
+            // A comparator on the rounded speed (then ring) would give A, B, C, Z.
             var s = new Scenario().bird("C", "L1", 30000).bird("B", "L1", 30000)
-                    .bird("A", "L2", 60000).bird("D", "L2", 60000)
+                    .bird("A", "L2", 60000).bird("Z", "L2", 60000)
                     .arrival("T1", 1, "C", t("06:10:00")).arrival("T1", 2, "B", t("06:10:00"))
-                    .arrival("T2", 1, "A", at("2026-06-01T06:19:59.999Z"))
-                    .arrival("T2", 2, "D", at("2026-06-01T06:20:00.001Z"));
-            assertThat(s.results()).containsExactly("A=3000.00", "B=3000.00", "C=3000.00", "D=3000.00");
+                    .arrival("T2", 1, "Z", at("2026-06-01T06:19:59.999Z"))
+                    .arrival("T2", 2, "A", at("2026-06-01T06:20:00.001Z"));
+            assertThat(s.results()).containsExactly("Z=3000.00", "B=3000.00", "C=3000.00", "A=3000.00");
         }
 
         @Test
@@ -235,7 +237,34 @@ class ResultEngineTest {
                     .powerOn("T1", 1, at("2000-01-01T00:00:00Z"))
                     .arrival("T1", 2, "A", t("06:20:00")); // looks plausible, but the clock is unknown
             assertThat(s.results()).isEmpty();
+            assertThat(s.outcomeOf("A")).isEqualTo(Outcome.UNDETERMINED_UNRESOLVED_CLOCK);
+        }
+
+        @Test
+        void unresolvedOnlyArrivalProvablyBeforeReleaseIsNoArrival() {
+            // seq 2 is unresolved, but seq 4 (resolved, 05:55 via the check of epoch 2) is later by seq -> seq 2 < 05:55
+            var s = new Scenario().bird("A", "L1", 60000)
+                    .powerOn("T1", 1, at("2000-01-01T00:00:00Z"))
+                    .arrival("T1", 2, "A", at("2000-01-01T00:01:00Z"))
+                    .powerOn("T1", 3, at("2000-01-01T00:00:00Z"))
+                    .check("T1", 4, at("2000-01-01T00:00:00Z"), t("05:55:00"));
+            assertThat(s.results()).isEmpty();
             assertThat(s.outcomeOf("A")).isEqualTo(Outcome.NO_ARRIVAL);
+        }
+
+        @Test
+        void largeUncalibratedEpochIsReconstructedInOnePass() {
+            // 100 000 arrivals in one epoch whose only check is the LAST event: every arrival must use it.
+            // Check: raw 2000-01-01T00:00 + 100000 s = true 06:00 + 100000 s, i.e. offset maps raw 00:00 -> 06:00.
+            // Bird A's arrival is the first one (raw +1200 s) -> 06:20 -> 60000/1200 s = 3000.00.
+            var s = new Scenario().bird("A", "L1", 60000).powerOn("T1", 0, at("2000-01-01T00:00:00Z"));
+            Instant base = at("2000-01-01T00:00:00Z");
+            s.arrival("T1", 1, "A", base.plusSeconds(1200));
+            for (int i = 2; i <= 100_000; i++) {
+                s.arrival("T1", i, "X", base.plusSeconds(1200 + i));
+            }
+            s.check("T1", 100_001, base.plusSeconds(100_000), t("06:00:00").plusSeconds(100_000));
+            assertThat(s.results()).containsExactly("A=3000.00");
         }
 
         @Test

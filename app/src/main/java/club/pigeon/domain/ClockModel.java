@@ -51,6 +51,31 @@ public final class ClockModel {
             epochOf[i] = epoch;
         }
 
+        // Nearest check by seq inside the same epoch, in two linear passes (O(n) after the O(n log n) sort):
+        // preceding (or the event itself) wins, otherwise the nearest following one.
+        Duration[] precedingOffset = new Duration[n];
+        Duration current = null;
+        for (int i = 0; i < n; i++) {
+            if (i > 0 && epochOf[i] != epochOf[i - 1]) {
+                current = null;
+            }
+            if (events.get(i).type() == TimerEventType.CLOCK_CHECK) {
+                current = offset(events.get(i));
+            }
+            precedingOffset[i] = current;
+        }
+        Duration[] followingOffset = new Duration[n];
+        current = null;
+        for (int i = n - 1; i >= 0; i--) {
+            followingOffset[i] = current;
+            if (events.get(i).type() == TimerEventType.CLOCK_CHECK) {
+                current = offset(events.get(i));
+            }
+            if (i > 0 && epochOf[i] != epochOf[i - 1]) {
+                current = null;
+            }
+        }
+
         Instant[] time = new Instant[n];
         for (int i = 0; i < n; i++) {
             TimerEvent e = events.get(i);
@@ -62,7 +87,7 @@ public final class ClockModel {
                 }
                 continue;
             }
-            Duration off = offsetFor(events, epochOf, i);
+            Duration off = precedingOffset[i] != null ? precedingOffset[i] : followingOffset[i];
             time[i] = off == null ? null : e.clock().plus(off);
         }
         reportDisagreeingChecks(events, epochOf);
@@ -92,21 +117,6 @@ public final class ClockModel {
 
     private static Duration offset(TimerEvent check) {
         return Duration.between(check.clock(), check.trueTime());
-    }
-
-    private static Duration offsetFor(List<TimerEvent> events, int[] epochOf, int i) {
-        int epoch = epochOf[i];
-        for (int j = i; j >= 0 && epochOf[j] == epoch; j--) {
-            if (events.get(j).type() == TimerEventType.CLOCK_CHECK) {
-                return offset(events.get(j));
-            }
-        }
-        for (int j = i + 1; j < events.size() && epochOf[j] == epoch; j++) {
-            if (events.get(j).type() == TimerEventType.CLOCK_CHECK) {
-                return offset(events.get(j));
-            }
-        }
-        return null;
     }
 
     private void reportDisagreeingChecks(List<TimerEvent> events, int[] epochOf) {
