@@ -1,0 +1,30 @@
+# Container-only test run (no host JDK needed): ./scripts/test.sh
+# Uses a throwaway database on tmpfs; never touches the main `pgdata` volume.
+name: pigeon-racing-tests
+
+services:
+  test-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: pigeons_test
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d pigeons_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  tests:
+    build:
+      context: ./app
+      target: test
+    environment:
+      TEST_DB_URL: jdbc:postgresql://test-db:5432/pigeons_test
+      TEST_DB_USER: test
+      TEST_DB_PASSWORD: test
+    depends_on:
+      test-db:
+        condition: service_healthy

@@ -1,2 +1,93 @@
 # pigeon-racing-engine
-A deterministic event-driven race results engine for a pigeon racing club, designed to handle unreliable event delivery, timer clock resets, delayed calibration, and bird identity changes. Built as a reproducible AI-assisted engineering assessment.
+
+Race results service for a pigeon racing club. Electronic loft timers send events over HTTP, and the service
+computes race results. It is built to stay correct when delivery is unreliable: retries, any delivery order,
+timers that stay silent for hours, clock resets after power loss with later calibration by a judge, and ring
+replacements reported late or never. A separate simulator sends a realistic season of such events for as
+long as the stack runs.
+
+The assessment is in [TASK.md](TASK.md) (Ukrainian). The protocol is implemented exactly as written there.
+
+## 1. Start
+
+Requires Docker with Compose v2. Nothing else is needed on the host (no Java, Maven or Python).
+
+```bash
+docker compose up --build          # app on http://localhost:8080, PostgreSQL, simulator
+docker compose logs -f simulator   # watch simulated races: "race SIM-S42-R0003 check OK (...)"
+docker compose down                # stop; data stays in the named volume `pgdata`
+```
+
+The first build downloads Maven dependencies (about 2–4 min). After that, startup takes about 15 s.
+`SIM_ENABLED=false docker compose up` starts the stack without simulator traffic.
+
+## 2. Deterministic example (the main verification)
+
+```bash
+./scripts/verify.sh
+```
+
+This starts the database and the app if they are not running. It then posts hand-computed scenarios over HTTP
+(shuffled, with duplicate retries) and compares the real API responses exactly with independently computed
+expected arrays. The scenarios cover clock resets, calibration in both directions, epochs without
+calibration, ring replacement chains, ties, rounding, 409, 400 and 404. Each run uses a fresh `VERIFY-<ts>-`
+id prefix, so it never collides with simulator data or earlier runs. It prints `PASS` or `FAIL` per check and
+a summary, and exits non-zero on any mismatch. It takes about 30 s with the stack already running.
+
+Try it by hand:
+
+```bash
+curl -s -XPOST localhost:8080/events -d '{"type":"race","race_id":"DEMO","release_at":"2026-06-01T06:00:00Z","entries":[{"ring":"UA-1","loft_id":"L1"}],"distances_m":{"L1":60000}}'
+curl -s -XPOST localhost:8080/events -d '{"type":"arrival","timer_id":"T1","seq":1,"race_id":"DEMO","ring":"UA-1","clock":"2026-06-01T06:20:00Z"}'
+curl -s localhost:8080/races/DEMO/results        # [{"ring":"UA-1","speed_m_per_min":3000.00}]
+curl -s localhost:8080/races/DEMO/diagnostics    # why each entry is (not) in the results
+curl -s localhost:8080/birds/reliability         # seasonal dispute: which bird keeps returning
+```
+
+## 3. Tests
+
+```bash
+./scripts/test.sh                 # unit + integration tests, Java 21 in Docker, throwaway PostgreSQL (~2-5 min first time)
+./scripts/verify-persistence.sh   # isolated compose project: write, `down`, `up`, read again
+```
+
+- `ResultEngineTest`: scenario tests with hand calculations in the comments (basic race, clock epochs, ring identity).
+- `RandomizedOracleTest`: 300 generated scenarios (seed 20261211). The expected result comes from the true
+  arrival times; the engine sees only timer clocks after resets and outages, in shuffled order with duplicates.
+- `ApiIntegrationTest`: real HTTP and PostgreSQL. Checks the exact JSON shape, idempotent retries,
+  409 conflicts, concurrent duplicates and permutation invariance.
+- `scripts/verify_scenario.py`: an external black-box oracle. It was written by a separate agent from
+  TASK.md and the policy document only, without access to the implementation.
+- The simulator checks its own results against ground truth after every race.
+
+## 4. Where the decisions are
+
+- [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md): requirement traceability, and the **policy for every protocol ambiguity**.
+- [docs/DECISIONS.md](docs/DECISIONS.md): architecture decision records (why a monolith, why reconstruction at query time, clock epochs, ring identity).
+- [docs/AI_WORKLOG.md](docs/AI_WORKLOG.md): how AI agents were used, what was delegated and what was corrected.
+- [AGENTS.md](AGENTS.md): instructions for agents working in this repository. [docs/prompts/](docs/prompts/): the owner's instructions, verbatim.
+
+Core code: [`app/src/main/java/club/pigeon/domain/`](app/src/main/java/club/pigeon/domain/) holds `ClockModel`,
+`RingIdentity` and `ResultEngine`. This is pure Java with no framework and no SQL.
+
+## 5. Key rules in one screen
+
+- **Results** = entered birds with a valid first entry strictly after release, `distance_m × 60 / seconds`,
+  ordered by unrounded speed (ties by ring), rounded HALF_UP to 2 decimals. `ring` is the ring from `entries`.
+- **Timer time**: events are ordered by `seq` within a timer, never by clock or arrival order. A `power_on`
+  starts a new epoch. Before the first `power_on` the clock is correct. Within an epoch, a `clock_check`'s offset
+  corrects every event, earlier or later. An epoch without a check stays **unresolved**: no time is guessed.
+- **Duplicates**: same identity and same content returns 200. Same `(timer_id, seq)` or `race_id` with different
+  content returns 409, and the first accepted event is kept.
+- **Rings**: rings linked by `ring_replaced` are one bird, whatever the order or the length of the chain.
+
+## 6. Known limitations
+
+- A bird whose ring replacement is never reported cannot be matched; the protocol has no data for it.
+- Arrivals in an epoch without a `clock_check` are not scored. If such an arrival might be the bird's first
+  entry, the bird is withheld until the check arrives (see `/diagnostics`).
+- No timer-to-loft mapping exists in the protocol, so a bird recorded by another loft's timer still counts.
+- Results are recomputed on every request. That is fine for one club's season; see ADR-2 for what would change at scale.
+- arm64: every image is official multi-arch (amd64 + arm64) and nothing pins a platform. The stack was run
+  only on amd64; arm64 was **not executed**.
+- No authentication or UI (out of scope for a local assessment). The app listens on 127.0.0.1 only.

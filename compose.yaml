@@ -1,0 +1,57 @@
+# docker compose up  -> PostgreSQL + application + continuous timer simulator.
+# Local-only defaults; the credentials below are throwaway development values, not secrets.
+name: pigeon-racing
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: pigeons
+      POSTGRES_USER: pigeons
+      POSTGRES_PASSWORD: pigeons
+    volumes:
+      - pgdata:/var/lib/postgresql/data   # named volume: survives `docker compose down`
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pigeons -d pigeons"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    # no host port: the database is reachable only inside the compose network
+
+  app:
+    build:
+      context: ./app
+      target: runtime
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/pigeons
+      DB_USER: pigeons
+      DB_PASSWORD: pigeons
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # bash /dev/tcp: the JRE image has no curl/wget
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+    restart: unless-stopped
+
+  simulator:
+    build:
+      context: .
+      dockerfile: simulator/Dockerfile
+    environment:
+      TARGET_URL: http://app:8080
+      SIM_ENABLED: ${SIM_ENABLED:-true}     # SIM_ENABLED=false docker compose up -> no simulated traffic
+      SIM_SEED: ${SIM_SEED:-42}
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: on-failure   # exits 0 when disabled or SIM_MAX_RACES is reached; restarts only on crashes
+
+volumes:
+  pgdata:
