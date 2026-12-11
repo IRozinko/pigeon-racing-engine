@@ -12,10 +12,11 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data   # named volume: survives `docker compose down`
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pigeons -d pigeons"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U pigeons -d pigeons"]  # TCP: not the init-time socket server
       interval: 2s
       timeout: 3s
       retries: 30
+    restart: unless-stopped
     # no host port: the database is reachable only inside the compose network
 
   app:

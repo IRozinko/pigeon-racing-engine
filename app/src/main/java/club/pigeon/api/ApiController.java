@@ -14,9 +14,12 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
+import jakarta.servlet.http.HttpServletRequest;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,12 +40,14 @@ public class ApiController {
     }
 
     /**
-     * Mandatory protocol endpoint. Accepts any content type so that senders without a JSON header still work.
+     * Mandatory protocol endpoint. The raw body is read from the servlet stream, so any Content-Type works
+     * (including curl's default form-urlencoded, which Spring's @RequestBody would rebuild from parameters).
      * 201 new, 200 identical retry, 409 same identity with different content (first accepted wins), 400 malformed.
      */
     @PostMapping("/events")
-    public ResponseEntity<Map<String, String>> ingest(@RequestBody(required = false) String body) {
-        if (body == null || body.isBlank()) {
+    public ResponseEntity<Map<String, String>> ingest(HttpServletRequest request) throws IOException {
+        String body = new String(request.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        if (body.isBlank()) {
             throw new InvalidEventException("empty body");
         }
         Event event = parser.parse(body);

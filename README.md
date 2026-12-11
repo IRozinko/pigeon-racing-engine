@@ -10,12 +10,13 @@ The assessment is in [TASK.md](TASK.md) (Ukrainian). The protocol is implemented
 
 ## 1. Start
 
-Requires Docker with Compose v2. Nothing else is needed on the host (no Java, Maven or Python).
+Requires Docker with Compose v2.20+ (Docker Desktop on macOS/Windows is fine). Nothing else is needed on the host (no Java, Maven or Python).
+The scripts are bash: on Windows run them from WSL or Git Bash. If port 8080 is taken: `APP_PORT=8081 docker compose up`.
 
 ```bash
 docker compose up --build          # app on http://localhost:8080, PostgreSQL, simulator
 docker compose logs -f simulator   # watch simulated races: "race SIM-S42-R0003 check OK (...)"
-docker compose down                # stop; data stays in the named volume `pgdata`
+docker compose down                # stop; data stays in the named volume `pigeon-racing_pgdata`
 ```
 
 The first build downloads Maven dependencies (about 2–4 min). After that, startup takes about 15 s.
@@ -37,8 +38,8 @@ a summary, and exits non-zero on any mismatch. It takes about 30 s with the stac
 Try it by hand:
 
 ```bash
-curl -s -XPOST localhost:8080/events -d '{"type":"race","race_id":"DEMO","release_at":"2026-06-01T06:00:00Z","entries":[{"ring":"UA-1","loft_id":"L1"}],"distances_m":{"L1":60000}}'
-curl -s -XPOST localhost:8080/events -d '{"type":"arrival","timer_id":"T1","seq":1,"race_id":"DEMO","ring":"UA-1","clock":"2026-06-01T06:20:00Z"}'
+curl -s -XPOST localhost:8080/events -H 'Content-Type: application/json' -d '{"type":"race","race_id":"DEMO","release_at":"2026-06-01T06:00:00Z","entries":[{"ring":"UA-1","loft_id":"L1"}],"distances_m":{"L1":60000}}'
+curl -s -XPOST localhost:8080/events -H 'Content-Type: application/json' -d '{"type":"arrival","timer_id":"T1","seq":1,"race_id":"DEMO","ring":"UA-1","clock":"2026-06-01T06:20:00Z"}'
 curl -s localhost:8080/races/DEMO/results        # [{"ring":"UA-1","speed_m_per_min":3000.00}]
 curl -s localhost:8080/races/DEMO/diagnostics    # why each entry is (not) in the results
 curl -s localhost:8080/birds/reliability         # seasonal dispute: which bird keeps returning
@@ -84,8 +85,10 @@ Core code: [`app/src/main/java/club/pigeon/domain/`](app/src/main/java/club/pige
 ## 6. Known limitations
 
 - A bird whose ring replacement is never reported cannot be matched; the protocol has no data for it.
-- Arrivals in an epoch without a `clock_check` are not scored. If such an arrival might be the bird's first
-  entry, the bird is withheld until the check arrives (see `/diagnostics`).
+- Arrivals in an epoch without a `clock_check` are not scored. If such an arrival might be earlier than the
+  bird's scored arrival, the result is marked provisional in `/races/{id}/diagnostics`.
+- Within an uncalibrated epoch, elapsed clock time could bound events more tightly. Only resolved neighbours
+  are used, so some results are flagged provisional unnecessarily. The flag does not change the speed.
 - No timer-to-loft mapping exists in the protocol, so a bird recorded by another loft's timer still counts.
 - Results are recomputed on every request. That is fine for one club's season; see ADR-2 for what would change at scale.
 - arm64: every image is official multi-arch (amd64 + arm64) and nothing pins a platform. The stack was run

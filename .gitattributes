@@ -1,0 +1,4 @@
+# Keep LF everywhere so mvnw / *.sh / Dockerfiles work on Windows checkouts (core.autocrlf=true).
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.jar binary

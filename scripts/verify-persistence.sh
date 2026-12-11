@@ -5,8 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=pigeon-racing-persistence-check
-export APP_PORT=18080 SIM_ENABLED=false
-trap 'docker compose down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
+export APP_PORT=18080 SIM_ENABLED=false   # own port so it can run next to the main stack
+trap 'docker compose down -v --rmi local --remove-orphans >/dev/null 2>&1 || true' EXIT
 
 client() { docker compose run --rm --no-deps -e TARGET_URL=http://app:8080 simulator python -c "$1"; }
 

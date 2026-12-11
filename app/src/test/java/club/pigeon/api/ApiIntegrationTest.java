@@ -134,6 +134,18 @@ class ApiIntegrationTest {
     }
 
     @Test
+    void anyContentTypeIsAccepted() throws Exception {
+        String p = p();
+        for (String type : new String[]{"application/x-www-form-urlencoded", "text/plain", "application/octet-stream"}) {
+            HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/events"))
+                    .header("Content-Type", type)
+                    .POST(HttpRequest.BodyPublishers.ofString(race(p, "2026-06-01T06:00:00Z"))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(r.statusCode()).as(type).isBetween(200, 201);
+        }
+    }
+
+    @Test
     void malformedEventsAreRejectedWith400() throws Exception {
         for (String bad : List.of("not json", "[]", "{\"type\":\"teleport\"}",
                 "{\"type\":\"arrival\",\"timer_id\":\"T\",\"race_id\":\"R\",\"ring\":\"A\",\"clock\":\"2026-06-01T06:00:00Z\"}",
